@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tally Integration Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
+    header { background: #1a237e; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { font-size: 20px; font-weight: 600; }
+    #sync-btn { background: #fff; color: #1a237e; border: none; padding: 8px 18px; border-radius: 4px; cursor: pointer; font-weight: 600; font-size: 14px; }
+    #sync-btn:hover { background: #e8eaf6; }
+    #sync-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    #sync-status { font-size: 13px; color: #c5cae9; margin-top: 4px; }
+    .container { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+    .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
+    .tab { padding: 10px 20px; background: #fff; border: 1px solid #ddd; border-bottom: none; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 14px; color: #666; }
+    .tab.active { background: #1a237e; color: #fff; border-color: #1a237e; }
+    .panel { background: #fff; border-radius: 0 6px 6px 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 20px; display: none; }
+    .panel.active { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { text-align: left; padding: 10px 12px; background: #f9f9f9; border-bottom: 2px solid #eee; color: #555; font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    td { padding: 10px 12px; border-bottom: 1px solid #f0f0f0; }
+    tr:hover td { background: #fafafa; }
+    .money { text-align: right; font-variant-numeric: tabular-nums; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+    .badge-paid { background: #e8f5e9; color: #2e7d32; }
+    .badge-partial { background: #fff3e0; color: #e65100; }
+    .badge-unpaid { background: #ffebee; color: #c62828; }
+    .aging-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .aging-card { background: #f9f9f9; border-radius: 8px; padding: 16px; text-align: center; }
+    .aging-card h3 { font-size: 13px; color: #888; margin-bottom: 8px; text-transform: uppercase; }
+    .aging-card .count { font-size: 28px; font-weight: 700; color: #1a237e; }
+    .aging-card .amount { font-size: 15px; color: #555; margin-top: 4px; }
+    .detail-back { color: #1a237e; cursor: pointer; font-size: 14px; margin-bottom: 12px; display: inline-block; }
+    .detail-back:hover { text-decoration: underline; }
+    .detail-header { margin-bottom: 16px; }
+    .detail-header h2 { font-size: 18px; margin-bottom: 4px; }
+    .detail-header p { color: #666; font-size: 14px; }
+    .summary-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    .summary-item { background: #f5f5f5; padding: 12px 16px; border-radius: 6px; flex: 1; min-width: 140px; }
+    .summary-item label { font-size: 11px; color: #888; text-transform: uppercase; display: block; margin-bottom: 2px; }
+    .summary-item span { font-size: 18px; font-weight: 600; }
+    .clickable { cursor: pointer; color: #1a237e; text-decoration: underline; }
+    .loading { text-align: center; padding: 40px; color: #999; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Tally Integration Dashboard</h1>
+      <div id="sync-status"></div>
+    </div>
+    <button id="sync-btn" onclick="runSync()">Sync Now</button>
+  </header>
+
+  <div class="container">
+    <div class="tabs">
+      <div class="tab active" onclick="showTab('customers')">Customers</div>
+      <div class="tab" onclick="showTab('overdue')">Overdue</div>
+      <div class="tab" onclick="showTab('aging')">Aging Report</div>
+    </div>
+
+    <div id="customers-panel" class="panel active">
+      <div id="customers-list"></div>
+      <div id="customer-detail" style="display:none"></div>
+    </div>
+    <div id="overdue-panel" class="panel"></div>
+    <div id="aging-panel" class="panel"></div>
+  </div>
+
+  <script>
+    const API = '';
+    const fmt = n => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n);
+
+    function showTab(name) {
+      document.querySelectorAll('.tab').forEach((t, i) => {
+        const panels = ['customers', 'overdue', 'aging'];
+        const isActive = panels[i] === name;
+        t.classList.toggle('active', isActive);
+        document.getElementById(panels[i] + '-panel').classList.toggle('active', isActive);
+      });
+      if (name === 'customers') { showCustomersList(); loadCustomers(); }
+      if (name === 'overdue') loadOverdue();
+      if (name === 'aging') loadAging();
+    }
+
+    function showCustomersList() {
+      document.getElementById('customers-list').style.display = '';
+      document.getElementById('customer-detail').style.display = 'none';
+    }
+
+    function statusBadge(s) {
+      return `<span class="badge badge-${s}">${s}</span>`;
+    }
+
+    async function loadCustomers() {
+      const el = document.getElementById('customers-list');
+      el.innerHTML = '<div class="loading">Loading...</div>';
+      try {
+        const res = await fetch(API + '/api/insights/customers');
+        const data = await res.json();
+        el.innerHTML = `<table>
+          <thead><tr>
+            <th>Name</th><th>GSTIN</th><th class="money">Credit Limit</th>
+            <th class="money">Invoiced</th><th class="money">Paid</th>
+            <th class="money">Outstanding</th><th class="money">Overdue</th><th>Overdue #</th>
+          </tr></thead>
+          <tbody>${data.map(c => `<tr>
+            <td class="clickable" onclick="loadCustomerDetail(${c.id})">${c.name}</td>
+            <td>${c.gstin}</td>
+            <td class="money">${fmt(c.credit_limit)}</td>
+            <td class="money">${fmt(c.total_invoiced)}</td>
+            <td class="money">${fmt(c.total_paid)}</td>
+            <td class="money">${fmt(c.outstanding_balance)}</td>
+            <td class="money">${fmt(c.overdue_amount)}</td>
+            <td>${c.overdue_invoices_count}</td>
+          </tr>`).join('')}</tbody></table>`;
+      } catch (e) {
+        el.innerHTML = '<div class="loading">Failed to load. Is the service running?</div>';
+      }
+    }
+
+    async function loadCustomerDetail(id) {
+      const el = document.getElementById('customer-detail');
+      document.getElementById('customers-list').style.display = 'none';
+      el.style.display = '';
+      el.innerHTML = '<div class="loading">Loading...</div>';
+      try {
+        const res = await fetch(API + '/api/insights/customers/' + id);
+        const c = await res.json();
+        el.innerHTML = `
+          <div class="detail-back" onclick="showCustomersList(); loadCustomers();">← Back to all customers</div>
+          <div class="detail-header">
+            <h2>${c.name}</h2>
+            <p>${c.gstin} &middot; Credit: ${fmt(c.credit_limit)} &middot; ${c.credit_days} days</p>
+          </div>
+          <div class="summary-row">
+            <div class="summary-item"><label>Total Invoiced</label><span>${fmt(c.total_invoiced)}</span></div>
+            <div class="summary-item"><label>Total Paid</label><span>${fmt(c.total_paid)}</span></div>
+            <div class="summary-item"><label>Outstanding</label><span>${fmt(c.outstanding_balance)}</span></div>
+            <div class="summary-item"><label>Overdue</label><span>${fmt(c.overdue_amount)}</span></div>
+          </div>
+          <table>
+            <thead><tr>
+              <th>Invoice #</th><th>Date</th><th>Due Date</th>
+              <th class="money">Amount</th><th class="money">Paid</th>
+              <th class="money">Remaining</th><th>Status</th>
+            </tr></thead>
+            <tbody>${c.invoices.map(inv => `<tr>
+              <td>${inv.voucher_number}</td>
+              <td>${inv.invoice_date}</td>
+              <td>${inv.due_date}</td>
+              <td class="money">${fmt(inv.total_amount)}</td>
+              <td class="money">${fmt(inv.amount_paid)}</td>
+              <td class="money">${fmt(inv.amount_remaining)}</td>
+              <td>${statusBadge(inv.status)}</td>
+            </tr>`).join('')}</tbody></table>`;
+      } catch (e) {
+        el.innerHTML = '<div class="loading">Failed to load customer details.</div>';
+      }
+    }
+
+    async function loadOverdue() {
+      const el = document.getElementById('overdue-panel');
+      el.innerHTML = '<div class="loading">Loading...</div>';
+      try {
+        const res = await fetch(API + '/api/insights/receivables/overdue');
+        const data = await res.json();
+        if (!data.length) { el.innerHTML = '<div class="loading">No overdue invoices.</div>'; return; }
+        el.innerHTML = `<table>
+          <thead><tr>
+            <th>Invoice #</th><th>Customer</th><th>Due Date</th>
+            <th class="money">Total</th><th class="money">Paid</th><th class="money">Overdue</th>
+          </tr></thead>
+          <tbody>${data.map(r => `<tr>
+            <td>${r.voucher_number}</td>
+            <td>${r.customer_name}</td>
+            <td>${r.due_date}</td>
+            <td class="money">${fmt(r.total_amount)}</td>
+            <td class="money">${fmt(r.amount_paid)}</td>
+            <td class="money">${fmt(r.amount_overdue)}</td>
+          </tr>`).join('')}</tbody></table>`;
+      } catch (e) {
+        el.innerHTML = '<div class="loading">Failed to load overdue data.</div>';
+      }
+    }
+
+    async function loadAging() {
+      const el = document.getElementById('aging-panel');
+      el.innerHTML = '<div class="loading">Loading...</div>';
+      try {
+        const res = await fetch(API + '/api/insights/receivables/aging');
+        const data = await res.json();
+        const labels = { current: 'Current', '1_to_30_days': '1-30 Days', '31_to_60_days': '31-60 Days', '61_to_90_days': '61-90 Days', above_90_days: '90+ Days' };
+        el.innerHTML = `<div class="aging-grid">${Object.entries(labels).map(([k, label]) => `
+          <div class="aging-card">
+            <h3>${label}</h3>
+            <div class="count">${data[k].count}</div>
+            <div class="amount">${fmt(data[k].amount)}</div>
+          </div>`).join('')}</div>`;
+      } catch (e) {
+        el.innerHTML = '<div class="loading">Failed to load aging report.</div>';
+      }
+    }
+
+    async function runSync() {
+      const btn = document.getElementById('sync-btn');
+      const status = document.getElementById('sync-status');
+      btn.disabled = true;
+      btn.textContent = 'Syncing...';
+      status.textContent = '';
+      try {
+        const res = await fetch(API + '/sync', { method: 'POST' });
+        const data = await res.json();
+        status.textContent = `Synced ${data.synced.customers} customers, ${data.synced.invoices} invoices, ${data.synced.payments} payments in ${data.duration_ms}ms`;
+        showTab(document.querySelector('.tab.active').textContent.trim().toLowerCase().replace(' ', ''));
+        loadCustomers();
+      } catch (e) {
+        status.textContent = 'Sync failed: ' + e.message;
+      }
+      btn.disabled = false;
+      btn.textContent = 'Sync Now';
+    }
+
+    loadCustomers();
+  </script>
+</body>
+</html>
